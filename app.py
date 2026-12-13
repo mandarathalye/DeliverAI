@@ -10,6 +10,46 @@ import streamlit as st
 APP_DIR = Path(__file__).resolve().parent
 MODEL_PATH = APP_DIR / "artifacts" / "issue_duration_model.joblib"
 LABELS = ["Short", "Standard", "Long"]
+ISSUE_TYPES = [
+    "Brainstorming",
+    "Bug",
+    "Dependency",
+    "Dependency upgrade",
+    "Documentation",
+    "Epic",
+    "Improvement",
+    "New Feature",
+    "Question",
+    "RTC",
+    "Request",
+    "Story",
+    "Sub-task",
+    "Suitable Name Search",
+    "Task",
+    "Technical Debt",
+    "Technical task",
+    "Test",
+    "Umbrella",
+    "Wish",
+]
+PRIORITIES = [
+    "Blocker",
+    "Critical",
+    "High",
+    "Low",
+    "Major",
+    "Minor",
+    "Normal",
+    "Not a Priority",
+    "P0",
+    "P1",
+    "P2",
+    "P3",
+    "P4",
+    "Trivial",
+    "Unknown",
+    "Urgent",
+]
 
 st.set_page_config(
     page_title="Apache Jira Duration Estimator",
@@ -72,9 +112,13 @@ with st.form("issue_form"):
     project_key = st.text_input("Project key", placeholder="e.g. SPARK")
     left, right = st.columns(2)
     with left:
-        issue_type = st.text_input("Issue type", value="Bug")
+        issue_type = st.selectbox(
+            "Issue type", ISSUE_TYPES, index=ISSUE_TYPES.index("Bug")
+        )
     with right:
-        priority = st.text_input("Priority", value="Major")
+        priority = st.selectbox(
+            "Priority", PRIORITIES, index=PRIORITIES.index("Major")
+        )
     submitted = st.form_submit_button("Estimate duration", type="primary")
 
 if submitted:
@@ -86,8 +130,8 @@ if submitted:
                 {
                     "text": f"{summary.strip()} {description.strip()}".strip(),
                     "project.key": project_key.strip() or "Unknown",
-                    "issuetype.name": issue_type.strip() or "Unknown",
-                    "priority.name": priority.strip() or "Unknown",
+                    "issuetype.name": issue_type,
+                    "priority.name": priority,
                 }
             ]
         )
