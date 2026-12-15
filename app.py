@@ -83,6 +83,9 @@ if not MODEL_PATH.exists():
 bundle = load_bundle(str(MODEL_PATH))
 pipeline = bundle["pipeline"]
 metadata = bundle.get("metadata", {})
+metadata_encoder = pipeline.named_steps["features"].named_transformers_["metadata"]
+project_keys = [str(key) for key in metadata_encoder.categories_[0]]
+project_keys = ["Unknown", *[key for key in project_keys if key != "Unknown"]]
 
 with st.sidebar:
     st.header("Model evaluation")
@@ -109,7 +112,11 @@ with st.sidebar:
 with st.form("issue_form"):
     summary = st.text_input("Issue summary", max_chars=500)
     description = st.text_area("Issue description", height=180, max_chars=12000)
-    project_key = st.text_input("Project key", placeholder="e.g. SPARK")
+    project_key = st.selectbox(
+        "Project key",
+        project_keys,
+        help="Search for a project key from the training data, or leave as Unknown.",
+    )
     left, right = st.columns(2)
     with left:
         issue_type = st.selectbox(
@@ -129,7 +136,7 @@ if submitted:
             [
                 {
                     "text": f"{summary.strip()} {description.strip()}".strip(),
-                    "project.key": project_key.strip() or "Unknown",
+                    "project.key": project_key,
                     "issuetype.name": issue_type,
                     "priority.name": priority,
                 }
