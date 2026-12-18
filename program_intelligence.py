@@ -269,18 +269,16 @@ def render_program_intelligence() -> None:
             st.write(f"Dataset: [{DATASET_REF}](https://www.kaggle.com/datasets/{DATASET_REF})")
             st.caption("Enter your Kaggle API credentials. They are used only for this Streamlit session and are not stored in GitHub.")
             try:
-                secret_user = st.secrets.get("KAGGLE_USERNAME", "")
-                secret_key = st.secrets.get("KAGGLE_KEY", "")
+                secret_token = st.secrets.get("KAGGLE_API_TOKEN", "")
             except Exception:
-                secret_user, secret_key = "", ""
-            kaggle_user = st.text_input("Kaggle username", value=secret_user, key="pi_kaggle_user")
-            kaggle_key = st.text_input("Kaggle API key", value=secret_key, type="password", key="pi_kaggle_key")
+                secret_token = ""
+            kaggle_token = st.text_input("Kaggle API token", value=secret_token, type="password", key="pi_kaggle_token")
             if st.button("Connect and inspect dataset", type="primary", key="pi_kaggle_connect"):
-                if not kaggle_user or not kaggle_key:
-                    st.error("Enter your Kaggle username and API key, or configure KAGGLE_USERNAME and KAGGLE_KEY in Streamlit Secrets.")
+                if not kaggle_token:
+                    st.error("Enter your Kaggle API token, or configure KAGGLE_API_TOKEN in Streamlit Secrets.")
                 else:
                     try:
-                        st.session_state["kaggle_file_listing"] = list_dataset_files(kaggle_user, kaggle_key)
+                        st.session_state["kaggle_file_listing"] = list_dataset_files(kaggle_token)
                         st.success(f"Connected. Found {len(st.session_state['kaggle_file_listing'])} dataset files.")
                     except Exception as exc:
                         st.error(f"Could not access the Kaggle dataset: {exc}")
@@ -303,14 +301,14 @@ def render_program_intelligence() -> None:
                 allow_large = st.checkbox("I understand this issues file exceeds 500 MB and may exceed Streamlit memory limits.", key="pi_allow_large_kaggle")
                 st.warning("For this dashboard, prefer the 50k issues sample if it is available. A multi-gigabyte full issues file may not fit in Streamlit Cloud memory.")
             if st.button("Load selected Kaggle files", type="primary", disabled=not allow_large, key="pi_kaggle_load"):
-                if not kaggle_user or not kaggle_key:
-                    st.error("Kaggle credentials are required to download files.")
+                if not kaggle_token:
+                    st.error("A Kaggle API token is required to download files.")
                 else:
                     try:
                         with st.spinner("Downloading and reading selected Kaggle files..."):
-                            st.session_state["kaggle_loaded_issues"] = download_csv(kaggle_user, kaggle_key, issue_choice)
-                            st.session_state["kaggle_loaded_changes"] = download_csv(kaggle_user, kaggle_key, change_choice) if change_choice != "— Skip —" else None
-                            st.session_state["kaggle_loaded_links"] = download_csv(kaggle_user, kaggle_key, links_choice) if links_choice != "— Skip —" else None
+                            st.session_state["kaggle_loaded_issues"] = download_csv(kaggle_token, issue_choice)
+                            st.session_state["kaggle_loaded_changes"] = download_csv(kaggle_token, change_choice) if change_choice != "— Skip —" else None
+                            st.session_state["kaggle_loaded_links"] = download_csv(kaggle_token, links_choice) if links_choice != "— Skip —" else None
                             st.session_state["kaggle_loaded_file_names"] = [issue_choice, change_choice, links_choice]
                         st.success("Kaggle data loaded into this session.")
                     except Exception as exc:
