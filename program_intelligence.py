@@ -121,6 +121,20 @@ def _delivery(frame: pd.DataFrame) -> None:
     trend["state"] = trend["is_resolved"].map({True: "Resolved", False: "Open"})
     fig = px.bar(trend, x="created_month", y="issues", color="state", barmode="group", title="Issues by creation month and current resolution state")
     st.plotly_chart(fig, use_container_width=True)
+
+    completed = frame.dropna(subset=["resolved_dt"]).copy()
+    if not completed.empty:
+        completed["resolved_month"] = completed["resolved_dt"].dt.to_period("M").astype(str)
+        throughput = completed.groupby("resolved_month").size().rename("completed_issues").reset_index()
+        st.plotly_chart(
+            px.line(throughput, x="resolved_month", y="completed_issues", markers=True,
+                    title="Historical monthly resolution throughput"),
+            use_container_width=True,
+        )
+        median_cycle = completed["duration_days"].median()
+        st.metric("Median time to resolution", f"{median_cycle:,.1f} days" if pd.notna(median_cycle) else "—")
+    else:
+        st.info("No valid resolution dates are available for throughput analysis.")
     aging = frame.loc[~frame["is_resolved"]].copy()
     if not aging.empty:
         aging["age_bucket"] = pd.cut(aging["age_days"], [-1, 7, 30, 60, 90, float("inf")], labels=["0–7d", "8–30d", "31–60d", "61–90d", "90d+"])
@@ -264,6 +278,18 @@ def render_program_intelligence() -> None:
         st.write("Detected columns:", list(raw.columns))
         return
     frame = _prepare_issues(raw)
+    with st.expander("Data quality and coverage", expanded=False):
+        q1, q2, q3, q4 = st.columns(4)
+        q1.metric("Issue rows", f"{len(frame):,}")
+        q2.metric("Unique issue keys", f"{frame['key'].nunique():,}")
+        q3.metric("Projects", f"{frame['project'].nunique():,}")
+        q4.metric("Missing created dates", f"{int(frame['created_dt'].isna().sum()):,}")
+        st.write({
+            "Duplicate issue keys": int(frame["key"].duplicated().sum()),
+            "Missing resolution dates": int(frame["resolved_dt"].isna().sum()),
+            "Resolved by date or status": int(frame["is_resolved"].sum()),
+            "Open issues": int((~frame["is_resolved"]).sum()),
+        })
     selected, _ = _project_filter(frame)
     _kpis(selected)
     change = _read(change_file)
