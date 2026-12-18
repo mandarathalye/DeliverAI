@@ -1,0 +1,239 @@
+from __future__ import annotations
+
+from io import BytesIO
+from typing import Any
+
+import pandas as pd
+import plotly.express as px
+import streamlit as st
+
+
+ALIASES = {
+    "project": ["project.key", "project", "project_key", "projectkey"],
+    "key": ["key", "issuekey", "issue_key"],
+    "created": ["created", "createddate", "created_at"],
+    "resolved": ["resolutiondate", "resolved", "resolveddate", "resolved_at"],
+    "status": ["status.name", "status", "status_name"],
+    "type": ["issuetype.name", "issuetype", "issue_type", "type"],
+    "priority": ["priority.name", "priority", "priority_name"],
+    "summary": ["summary", "title"],
+    "issue_id": ["issue_id", "issueid", "id"],
+    "field": ["field", "fieldname", "field_name"],
+    "event_date": ["created", "created_at", "date", "timestamp"],
+    "from": ["fromstring", "from_string", "from"],
+    "to": ["tostring", "to_string", "to"],
+}
+
+
+def _norm(value: Any) -> str:
+    return "".join(ch for ch in str(value).lower() if ch.isalnum())
+
+
+def _col(frame: pd.DataFrame, name: str) -> str | None:
+    lookup = {_norm(c): c for c in frame.columns}
+    for candidate in ALIASES.get(name, [name]):
+        if _norm(candidate) in lookup:
+            return lookup[_norm(candidate)]
+    return None
+
+
+def _read(upload) -> pd.DataFrame | None:
+    if upload is None:
+        return None
+    try:
+        return pd.read_csv(upload, low_memory=False)
+    except Exception as exc:
+        st.error(f"Could not read {upload.name}: {exc}")
+        return None
+
+
+def _date(frame: pd.DataFrame, col: str | None) -> pd.Series:
+    if not col:
+        return pd.Series(pd.NaT, index=frame.index, dtype="datetime64[ns]")
+    return pd.to_datetime(frame[col], errors="coerce", utc=True).dt.tz_convert(None)
+
+
+def _prepare_issues(raw: pd.DataFrame) -> pd.DataFrame:
+    f = raw.copy()
+    mapping = {k: _col(f, k) for k in ["project", "key", "created", "resolved", "status", "type", "priority", "summary"]}
+    for key, source in mapping.items():
+        f[key] = f[source] if source else "Unknown"
+    f["created_dt"] = _date(f, mapping["created"])
+    f["resolved_dt"] = _date(f, mapping["resolved"])
+    f["status_text"] = f["status"].fillna("Unknown").astype(str)
+    f["project"] = f["project"].fillna("Unknown").astype(str)
+    f["key"] = f["key"].fillna("").astype(str)
+    f["is_resolved"] = f["resolved_dt"].notna() | f["status_text"].str.lower().str.contains("closed|resolved|done", regex=True)
+    now = pd.Timestamp.utcnow().tz_localize(None)
+    f["age_days"] = (f["resolved_dt"].fillna(now) - f["created_dt"]).dt.total_seconds() / 86400
+    f["duration_days"] = (f["resolved_dt"] - f["created_dt"]).dt.total_seconds() / 86400
+    return f
+
+
+def _project_filter(frame: pd.DataFrame) -> tuple[pd.DataFrame, str]:
+    projects = sorted(frame["project"].dropna().astype(str).unique().tolist())
+    options = ["All projects"] + projects
+    selected = st.selectbox("Project", options, key="deliverai_project_select")
+    if selected != "All projects":
+        return frame.loc[frame["project"].eq(selected)].copy(), selected
+    return frame.copy(), selected
+
+
+def _kpis(frame: pd.DataFrame) -> None:
+    total = len(frame)
+    unresolved = int((~frame["is_resolved"]).sum())
+    resolved = total - unresolved
+    overdue = int((~frame["is_resolved"] & frame["age_days"].gt(30)).sum())
+    a, b, c, d = st.columns(4)
+    a.metric("Issues in scope", f"{total:,}")
+    b.metric("Resolved", f"{resolved:,}", f"{resolved / total:.1%}" if total else "—")
+    c.metric("Open issues", f"{unresolved:,}")
+    d.metric("Open >30 days", f"{overdue:,}")
+
+
+def _delivery(frame: pd.DataFrame) -> None:
+    st.subheader("1. Historical Delivery Forecasting")
+    st.caption("Portfolio-level historical throughput and aging indicators. Forecasts are descriptive until sprint/release commitment history is supplied.")
+    monthly = frame.dropna(subset=["created_dt"]).copy()
+    if monthly.empty:
+        st.warning("A valid created-date column is required for delivery trends.")
+        return
+    monthly["created_month"] = monthly["created_dt"].dt.to_period("M").astype(str)
+    trend = monthly.groupby(["created_month", "is_resolved"]).size().reset_index(name="issues")
+    trend["state"] = trend["is_resolved"].map({True: "Resolved", False: "Open"})
+    fig = px.bar(trend, x="created_month", y="issues", color="state", barmode="group", title="Issues by creation month and current resolution state")
+    st.plotly_chart(fig, use_container_width=True)
+    aging = frame.loc[~frame["is_resolved"]].copy()
+    if not aging.empty:
+        aging["age_bucket"] = pd.cut(aging["age_days"], [-1, 7, 30, 60, 90, float("inf")], labels=["0–7d", "8–30d", "31–60d", "61–90d", "90d+"])
+        buckets = aging["age_bucket"].value_counts(sort=False).rename_axis("Age").reset_index(name="Open issues")
+        st.plotly_chart(px.bar(buckets, x="Age", y="Open issues", title="Open issue aging"), use_container_width=True)
+    else:
+        st.info("No open issues in the selected scope.")
+    summary = frame.groupby("project").agg(issues=("key", "size"), resolved=("is_resolved", "sum"), median_age_days=("age_days", "median")).reset_index()
+    summary["resolution_rate"] = summary["resolved"] / summary["issues"].clip(lower=1)
+    st.dataframe(summary.sort_values(["resolution_rate", "issues"], ascending=[True, False]), use_container_width=True, hide_index=True)
+
+
+def _scope(frame: pd.DataFrame, changelog: pd.DataFrame | None) -> None:
+    st.subheader("2. Scope Volatility Radar")
+    st.caption("Uses available Jira change-history events as proxies for scope movement; not all field changes represent approved scope changes.")
+    if changelog is None or changelog.empty:
+        st.info("Upload changelog.csv to calculate change activity by project.")
+        return
+    field_col, issue_col = _col(changelog, "field"), _col(changelog, "issue_id")
+    if issue_col is None:
+        issue_col = _col(changelog, "key")
+    if issue_col is None:
+        st.warning("Changelog needs an issue_id or issue key column to associate changes with projects.")
+        return
+    changes = changelog.copy()
+    changes["_issue"] = changes[issue_col].astype(str)
+    issues = frame[["key", "project"]].drop_duplicates()
+    issues["_issue"] = issues["key"].astype(str)
+    changes = changes.merge(issues[["_issue", "project"]], on="_issue", how="inner")
+    if changes.empty:
+        st.warning("No changelog rows matched the uploaded issue keys. Check whether issue_id refers to the Jira issue key or numeric ID.")
+        return
+    if field_col:
+        changes["_field"] = changes[field_col].fillna("Unknown").astype(str)
+    else:
+        changes["_field"] = "Unclassified change"
+    volatile_fields = changes["_field"].str.lower().str.contains("fix version|version|sprint|story point|priority|issuetype|summary|component|assignee|status", regex=True)
+    changes["_scope_signal"] = volatile_fields
+    rollup = changes.groupby("project").agg(change_events=("_field", "size"), scope_signals=("_scope_signal", "sum")).reset_index()
+    issue_counts = frame.groupby("project").size().rename("issues")
+    rollup = rollup.join(issue_counts, on="project")
+    rollup["changes_per_issue"] = rollup["change_events"] / rollup["issues"].clip(lower=1)
+    rollup["scope_signals_per_issue"] = rollup["scope_signals"] / rollup["issues"].clip(lower=1)
+    q1, q2 = rollup["scope_signals_per_issue"].quantile([.33, .67]).tolist()
+    rollup["volatility"] = rollup["scope_signals_per_issue"].apply(lambda x: "High" if x > q2 else ("Medium" if x > q1 else "Low"))
+    st.plotly_chart(px.bar(rollup.sort_values("scope_signals_per_issue", ascending=False), x="project", y="scope_signals_per_issue", color="volatility", title="Scope-related change signals per issue"), use_container_width=True)
+    st.dataframe(rollup.sort_values("scope_signals_per_issue", ascending=False), use_container_width=True, hide_index=True)
+    st.caption("Volatility bands are relative to the currently selected portfolio, not universal risk thresholds.")
+
+
+def _dependencies(frame: pd.DataFrame, links: pd.DataFrame | None) -> None:
+    st.subheader("3. Cross-Project Dependency Risk")
+    st.caption("Maps linked issues to their current status and project. Jira issue links do not necessarily encode a delivery dependency.")
+    if links is None or links.empty:
+        st.info("Upload issuelinks.csv to analyze linked work.")
+        return
+    cols = list(links.columns)
+    lower = {_norm(c): c for c in cols}
+    left_col = next((lower[k] for k in ["issueid", "sourceissueid", "inwardissueid", "outwardissueid", "issuekey"] if k in lower), None)
+    right_col = next((lower[k] for k in ["linkedissueid", "destinationissueid", "targetissueid", "inwardissueid", "outwardissueid"] if k in lower and lower[k] != left_col), None)
+    if left_col is None or right_col is None:
+        st.warning("Could not identify both issue endpoints in issuelinks.csv. Expected fields such as issue_id and linked_issue_id, or inward_issue_id and outward_issue_id.")
+        st.write("Available columns:", cols)
+        return
+    issue_lookup = frame[["key", "project", "status_text", "is_resolved"]].drop_duplicates("key").copy()
+    issue_lookup["key"] = issue_lookup["key"].astype(str)
+    left = issue_lookup.rename(columns={"key": "_left", "project": "source_project", "status_text": "source_status", "is_resolved": "source_resolved"})
+    right = issue_lookup.rename(columns={"key": "_right", "project": "target_project", "status_text": "target_status", "is_resolved": "target_resolved"})
+    edges = links.copy()
+    edges["_left"] = edges[left_col].astype(str)
+    edges["_right"] = edges[right_col].astype(str)
+    edges = edges.merge(left, on="_left", how="left").merge(right, on="_right", how="left")
+    edges = edges.dropna(subset=["source_project", "target_project"])
+    if edges.empty:
+        st.warning("No link endpoints matched issue keys. The file may use numeric issue IDs; upload an issues export containing the matching numeric id field or map IDs to keys.")
+        return
+    edges["cross_project"] = edges["source_project"] != edges["target_project"]
+    edges["open_endpoint"] = (~edges["source_resolved"]) | (~edges["target_resolved"])
+    edges["risk_signal"] = edges["cross_project"] & edges["open_endpoint"]
+    a, b, c = st.columns(3)
+    a.metric("Matched links", f"{len(edges):,}")
+    b.metric("Cross-project links", f"{int(edges['cross_project'].sum()):,}")
+    c.metric("Cross-project links with open work", f"{int(edges['risk_signal'].sum()):,}")
+    risky = edges.loc[edges["risk_signal"]].copy()
+    if not risky.empty:
+        st.dataframe(risky[["_left", "_right", "source_project", "source_status", "target_project", "target_status"]].head(500), use_container_width=True, hide_index=True)
+        counts = risky.groupby(["source_project", "target_project"]).size().reset_index(name="open_link_count")
+        st.plotly_chart(px.bar(counts.sort_values("open_link_count", ascending=False).head(20), x="source_project", y="open_link_count", color="target_project", title="Cross-project open-link hotspots"), use_container_width=True)
+    else:
+        st.success("No cross-project links with open endpoints were found in the matched records.")
+
+
+def render_program_intelligence() -> None:
+    st.title("DeliverAI | Program Intelligence")
+    st.write("A Jira-based decision-support workspace for delivery predictability, scope movement, and cross-project dependencies.")
+    with st.expander("Upload Jira data", expanded=True):
+        st.write("Upload the issues export to begin. Changelog and issue links enable the additional intelligence modules. Files are processed in this session.")
+        issues_file = st.file_uploader("issues.csv (required)", type=["csv"], key="pi_issues")
+        col1, col2 = st.columns(2)
+        with col1:
+            change_file = st.file_uploader("changelog.csv (optional)", type=["csv"], key="pi_changes")
+        with col2:
+            links_file = st.file_uploader("issuelinks.csv (optional)", type=["csv"], key="pi_links")
+    raw = _read(issues_file)
+    if raw is None:
+        st.info("Start by uploading issues.csv. The dashboard will infer common Apache Jira column names.")
+        with st.expander("Expected data"):
+            st.code("issues.csv: key, project.key, created, resolutiondate, status.name, issuetype.name, priority.name\nchangelog.csv: issue_id/key, field, fromString, toString, created\nissuelinks.csv: issue_id, linked_issue_id (or inward_issue_id, outward_issue_id)")
+        return
+    if _col(raw, "key") is None or _col(raw, "project") is None:
+        st.error("The issues file must include an issue key and project key column.")
+        st.write("Detected columns:", list(raw.columns))
+        return
+    frame = _prepare_issues(raw)
+    selected, _ = _project_filter(frame)
+    _kpis(selected)
+    change = _read(change_file)
+    links = _read(links_file)
+    tabs = st.tabs(["Program Health", "Delivery Forecast", "Scope Volatility", "Dependency Risk"])
+    with tabs[0]:
+        st.subheader("4. Consolidated Program Health")
+        health = selected.groupby("project").agg(total_issues=("key", "size"), open_issues=("is_resolved", lambda s: int((~s).sum())), median_open_age_days=("age_days", lambda s: float(s[~selected.loc[s.index, "is_resolved"]].median()) if (~selected.loc[s.index, "is_resolved"]).any() else 0)).reset_index()
+        health["resolution_rate"] = (health["total_issues"] - health["open_issues"]) / health["total_issues"].clip(lower=1)
+        health["open_over_30d"] = selected.assign(over30=(~selected["is_resolved"] & selected["age_days"].gt(30))).groupby("project")["over30"].sum().values
+        health["attention"] = health.apply(lambda r: "High" if r["open_over_30d"] >= 10 or r["resolution_rate"] < .5 else ("Medium" if r["open_issues"] > 0 else "Low"), axis=1)
+        st.plotly_chart(px.bar(health, x="project", y="open_issues", color="attention", title="Open work by project"), use_container_width=True)
+        st.dataframe(health.sort_values(["attention", "open_issues"], ascending=[True, False]), use_container_width=True, hide_index=True)
+        st.caption("Attention labels are transparent heuristic flags for triage, not validated predictive model outputs.")
+    with tabs[1]:
+        _delivery(selected)
+    with tabs[2]:
+        _scope(selected, change)
+    with tabs[3]:
+        _dependencies(selected, links)
