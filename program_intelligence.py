@@ -330,7 +330,10 @@ def render_program_intelligence() -> None:
                 links_file = st.file_uploader("issuelinks.csv (optional)", type=["csv"], key="pi_links")
     raw = kaggle_raw if kaggle_raw is not None else _read(issues_file)
     if raw is None:
-        st.info("Start by uploading issues_dttime_50k.csv. The dashboard will infer common Apache Jira column names and automatically skip Orange metadata rows when present.")
+        if source_mode == "Kaggle dataset":
+            st.info("Connect to Kaggle and load an issues CSV to begin. The dashboard will infer common Apache Jira columns and skip Orange metadata rows when present.")
+        else:
+            st.info("Upload an issues CSV to begin. The dashboard will infer common Apache Jira columns and skip Orange metadata rows when present.")
         with st.expander("Expected data"):
             st.code("issues_dttime_50k.csv: key, project.key, created, resolutiondate, status.name, issuetype.name, priority.name\nchangelog.csv: issue_id/key, field, fromString, toString, created\nissuelinks.csv: issue_id, linked_issue_id (or inward_issue_id, outward_issue_id)")
         return
