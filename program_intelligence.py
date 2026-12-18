@@ -16,6 +16,7 @@ ALIASES = {
     "status": ["status.name", "status", "status_name"],
     "type": ["issuetype.name", "issuetype", "issue_type", "type"],
     "priority": ["priority.name", "priority", "priority_name"],
+    "id": ["id", "issue_id", "issueid"],
     "summary": ["summary", "title"],
     "issue_id": ["issue_id", "issueid", "id"],
     "field": ["field", "fieldname", "field_name"],
@@ -55,7 +56,7 @@ def _date(frame: pd.DataFrame, col: str | None) -> pd.Series:
 
 def _prepare_issues(raw: pd.DataFrame) -> pd.DataFrame:
     f = raw.copy()
-    mapping = {k: _col(f, k) for k in ["project", "key", "created", "resolved", "status", "type", "priority", "summary"]}
+    mapping = {k: _col(f, k) for k in ["project", "key", "id", "created", "resolved", "status", "type", "priority", "summary"]}
     for key, source in mapping.items():
         f[key] = f[source] if source else "Unknown"
     f["created_dt"] = _date(f, mapping["created"])
@@ -63,6 +64,7 @@ def _prepare_issues(raw: pd.DataFrame) -> pd.DataFrame:
     f["status_text"] = f["status"].fillna("Unknown").astype(str)
     f["project"] = f["project"].fillna("Unknown").astype(str)
     f["key"] = f["key"].fillna("").astype(str)
+    f["issue_id"] = f["id"].fillna("").astype(str)
     f["is_resolved"] = f["resolved_dt"].notna() | f["status_text"].str.lower().str.contains("closed|resolved|done", regex=True)
     now = pd.Timestamp.utcnow().tz_localize(None)
     f["age_days"] = (f["resolved_dt"].fillna(now) - f["created_dt"]).dt.total_seconds() / 86400
@@ -124,13 +126,14 @@ def _scope(frame: pd.DataFrame, changelog: pd.DataFrame | None) -> None:
     field_col, issue_col = _col(changelog, "field"), _col(changelog, "issue_id")
     if issue_col is None:
         issue_col = _col(changelog, "key")
+    match_col = "issue_id" if _norm(issue_col or "") in {_norm("issue_id"), _norm("id")} else "key"
     if issue_col is None:
         st.warning("Changelog needs an issue_id or issue key column to associate changes with projects.")
         return
     changes = changelog.copy()
     changes["_issue"] = changes[issue_col].astype(str)
-    issues = frame[["key", "project"]].drop_duplicates()
-    issues["_issue"] = issues["key"].astype(str)
+    issues = frame[["key", "issue_id", "project"]].drop_duplicates()
+    issues["_issue"] = issues[match_col].astype(str)
     changes = changes.merge(issues[["_issue", "project"]], on="_issue", how="inner")
     if changes.empty:
         st.warning("No changelog rows matched the uploaded issue keys. Check whether issue_id refers to the Jira issue key or numeric ID.")
