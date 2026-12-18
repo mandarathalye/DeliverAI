@@ -42,7 +42,17 @@ def _read(upload) -> pd.DataFrame | None:
     if upload is None:
         return None
     try:
-        return pd.read_csv(upload, low_memory=False)
+        data = pd.read_csv(upload, low_memory=False)
+        # Orange data exports may prepend two metadata rows ("string"/"continuous"
+        # type row followed by a "meta" row). Remove them when detected.
+        if len(data) >= 2:
+            first = data.iloc[0].astype(str).str.strip().str.lower()
+            second = data.iloc[1].astype(str).str.strip().str.lower()
+            has_type_row = first.isin({"string", "continuous", "discrete", "time", "numeric"}).any()
+            has_meta_row = second.eq("meta").any()
+            if has_type_row and has_meta_row:
+                data = data.iloc[2:].reset_index(drop=True)
+        return data
     except Exception as exc:
         st.error(f"Could not read {upload.name}: {exc}")
         return None
@@ -202,8 +212,8 @@ def render_program_intelligence() -> None:
     st.title("DeliverAI | Program Intelligence")
     st.write("A Jira-based decision-support workspace for delivery predictability, scope movement, and cross-project dependencies.")
     with st.expander("Upload Jira data", expanded=True):
-        st.write("Upload the issues export to begin. Changelog and issue links enable the additional intelligence modules. Files are processed in this session.")
-        issues_file = st.file_uploader("issues.csv (required)", type=["csv"], key="pi_issues")
+        st.write("Upload issues_dttime_50k.csv to begin. This 50,000-issue sample is the primary issues input. Changelog and issue links enable the additional intelligence modules. Files are processed in this session.")
+        issues_file = st.file_uploader("issues_dttime_50k.csv (required)", type=["csv"], key="pi_issues")
         col1, col2 = st.columns(2)
         with col1:
             change_file = st.file_uploader("changelog.csv (optional)", type=["csv"], key="pi_changes")
@@ -211,9 +221,9 @@ def render_program_intelligence() -> None:
             links_file = st.file_uploader("issuelinks.csv (optional)", type=["csv"], key="pi_links")
     raw = _read(issues_file)
     if raw is None:
-        st.info("Start by uploading issues.csv. The dashboard will infer common Apache Jira column names.")
+        st.info("Start by uploading issues_dttime_50k.csv. The dashboard will infer common Apache Jira column names and automatically skip Orange metadata rows when present.")
         with st.expander("Expected data"):
-            st.code("issues.csv: key, project.key, created, resolutiondate, status.name, issuetype.name, priority.name\nchangelog.csv: issue_id/key, field, fromString, toString, created\nissuelinks.csv: issue_id, linked_issue_id (or inward_issue_id, outward_issue_id)")
+            st.code("issues_dttime_50k.csv: key, project.key, created, resolutiondate, status.name, issuetype.name, priority.name\nchangelog.csv: issue_id/key, field, fromString, toString, created\nissuelinks.csv: issue_id, linked_issue_id (or inward_issue_id, outward_issue_id)")
         return
     if _col(raw, "key") is None or _col(raw, "project") is None:
         st.error("The issues file must include an issue key and project key column.")
