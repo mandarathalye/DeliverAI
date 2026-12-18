@@ -14,6 +14,7 @@ ALIASES = {
     "created": ["created", "createddate", "created_at"],
     "resolved": ["resolutiondate", "resolved", "resolveddate", "resolved_at"],
     "status": ["status.name", "status", "status_name"],
+    "status_category": ["statusCategory.name", "status_category", "statuscategoryname"],
     "type": ["issuetype.name", "issuetype", "issue_type", "type"],
     "priority": ["priority.name", "priority", "priority_name"],
     "id": ["id", "issue_id", "issueid"],
@@ -66,16 +67,21 @@ def _date(frame: pd.DataFrame, col: str | None) -> pd.Series:
 
 def _prepare_issues(raw: pd.DataFrame) -> pd.DataFrame:
     f = raw.copy()
-    mapping = {k: _col(f, k) for k in ["project", "key", "id", "created", "resolved", "status", "type", "priority", "summary"]}
+    mapping = {k: _col(f, k) for k in ["project", "key", "id", "created", "resolved", "status", "status_category", "type", "priority", "summary"]}
     for key, source in mapping.items():
         f[key] = f[source] if source else "Unknown"
     f["created_dt"] = _date(f, mapping["created"])
     f["resolved_dt"] = _date(f, mapping["resolved"])
     f["status_text"] = f["status"].fillna("Unknown").astype(str)
+    f["status_category_text"] = f["status_category"].fillna("").astype(str)
     f["project"] = f["project"].fillna("Unknown").astype(str)
     f["key"] = f["key"].fillna("").astype(str)
     f["issue_id"] = f["id"].fillna("").astype(str)
-    f["is_resolved"] = f["resolved_dt"].notna() | f["status_text"].str.lower().str.contains("closed|resolved|done", regex=True)
+    f["is_resolved"] = (
+        f["resolved_dt"].notna()
+        | f["status_category_text"].str.lower().eq("done")
+        | f["status_text"].str.lower().str.contains(r"closed|resolved|done", regex=True)
+    )
     now = pd.Timestamp.utcnow().tz_localize(None)
     f["age_days"] = (f["resolved_dt"].fillna(now) - f["created_dt"]).dt.total_seconds() / 86400
     f["duration_days"] = (f["resolved_dt"] - f["created_dt"]).dt.total_seconds() / 86400
@@ -174,23 +180,51 @@ def _dependencies(frame: pd.DataFrame, links: pd.DataFrame | None) -> None:
         return
     cols = list(links.columns)
     lower = {_norm(c): c for c in cols}
-    left_col = next((lower[k] for k in ["issueid", "sourceissueid", "inwardissueid", "outwardissueid", "issuekey"] if k in lower), None)
-    right_col = next((lower[k] for k in ["linkedissueid", "destinationissueid", "targetissueid", "inwardissueid", "outwardissueid"] if k in lower and lower[k] != left_col), None)
+    left_col = next((lower[k] for k in [
+        "issueid", "issuekey", "sourceissueid", "sourceissuekey",
+        "source", "inwardissueid", "outwardissueid"
+    ] if k in lower), None)
+    right_col = next((lower[k] for k in [
+        "linkedissueid", "linkedissuekey", "destinationissueid",
+        "destinationissuekey", "destination", "target", "targetissueid",
+        "inwardissueid", "outwardissueid"
+    ] if k in lower and lower[k] != left_col), None)
     if left_col is None or right_col is None:
-        st.warning("Could not identify both issue endpoints in issuelinks.csv. Expected fields such as issue_id and linked_issue_id, or inward_issue_id and outward_issue_id.")
+        st.warning("Could not identify both issue endpoints in issuelinks.csv.")
         st.write("Available columns:", cols)
         return
-    issue_lookup = frame[["key", "project", "status_text", "is_resolved"]].drop_duplicates("key").copy()
-    issue_lookup["key"] = issue_lookup["key"].astype(str)
-    left = issue_lookup.rename(columns={"key": "_left", "project": "source_project", "status_text": "source_status", "is_resolved": "source_resolved"})
-    right = issue_lookup.rename(columns={"key": "_right", "project": "target_project", "status_text": "target_status", "is_resolved": "target_resolved"})
+
+    # Match either Jira issue keys or numeric Jira IDs. Kaggle/Jira link exports
+    # commonly mix these representations across endpoint columns.
+    issue_lookup = frame[["key", "issue_id", "project", "status_text", "is_resolved"]].copy()
+    issue_lookup["key"] = issue_lookup["key"].astype(str).str.strip()
+    issue_lookup["issue_id"] = issue_lookup["issue_id"].astype(str).str.replace(r"\\.0$", "", regex=True).str.strip()
+    key_lookup = issue_lookup.rename(columns={
+        "key": "_token", "project": "source_project",
+        "status_text": "source_status", "is_resolved": "source_resolved"
+    })[["_token", "source_project", "source_status", "source_resolved"]]
+    id_lookup = issue_lookup.rename(columns={
+        "issue_id": "_token", "project": "source_project",
+        "status_text": "source_status", "is_resolved": "source_resolved"
+    })[["_token", "source_project", "source_status", "source_resolved"]]
+    lookup = pd.concat([key_lookup, id_lookup], ignore_index=True)
+    lookup = lookup.loc[lookup["_token"].ne("") & lookup["_token"].ne("nan")].drop_duplicates("_token")
+
     edges = links.copy()
-    edges["_left"] = edges[left_col].astype(str)
-    edges["_right"] = edges[right_col].astype(str)
+    edges["_left"] = edges[left_col].astype(str).str.replace(r"\\.0$", "", regex=True).str.strip()
+    edges["_right"] = edges[right_col].astype(str).str.replace(r"\\.0$", "", regex=True).str.strip()
+    left = lookup.rename(columns={
+        "_token": "_left", "source_project": "source_project",
+        "source_status": "source_status", "source_resolved": "source_resolved"
+    })
+    right = lookup.rename(columns={
+        "_token": "_right", "source_project": "target_project",
+        "source_status": "target_status", "source_resolved": "target_resolved"
+    })
     edges = edges.merge(left, on="_left", how="left").merge(right, on="_right", how="left")
     edges = edges.dropna(subset=["source_project", "target_project"])
     if edges.empty:
-        st.warning("No link endpoints matched issue keys. The file may use numeric issue IDs; upload an issues export containing the matching numeric id field or map IDs to keys.")
+        st.warning("No link endpoints matched issue keys or numeric IDs in the uploaded issues sample.")
         return
     edges["cross_project"] = edges["source_project"] != edges["target_project"]
     edges["open_endpoint"] = (~edges["source_resolved"]) | (~edges["target_resolved"])
