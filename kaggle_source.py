@@ -12,12 +12,15 @@ DATASET_REF = "mandarathalye/apache-issues-comments-changelog-jira"
 API_ROOT = "https://www.kaggle.com/api/v1"
 
 
-def list_dataset_files(api_token: str, dataset_ref: str = DATASET_REF) -> list[dict[str, Any]]:
+def list_dataset_files(api_token: str = "", dataset_ref: str = DATASET_REF) -> list[dict[str, Any]]:
     """Return Kaggle file metadata. Credentials are never persisted by this module."""
+    headers = {"User-Agent": "DeliverAI/1.0"}
+    if api_token:
+        headers["Authorization"] = f"Bearer {api_token}"
     response = requests.get(
         f"{API_ROOT}/datasets/list/{dataset_ref}",
         timeout=(15, 45),
-        headers={"User-Agent": "DeliverAI/1.0", "Authorization": f"Bearer {api_token}"},
+        headers=headers,
     )
     response.raise_for_status()
     payload = response.json()
@@ -34,10 +37,13 @@ def _file_name(item: dict[str, Any]) -> str:
 
 def download_csv(api_token: str, file_name: str, dataset_ref: str = DATASET_REF) -> pd.DataFrame:
     """Download one Kaggle dataset file (Kaggle returns a ZIP) and parse its CSV."""
+    headers = {"User-Agent": "DeliverAI/1.0"}
+    if api_token:
+        headers["Authorization"] = f"Bearer {api_token}"
     response = requests.get(
         f"{API_ROOT}/datasets/download/{dataset_ref}/{file_name}",
         timeout=(30, 300),
-        headers={"User-Agent": "DeliverAI/1.0", "Authorization": f"Bearer {api_token}"},
+        headers=headers,
     )
     response.raise_for_status()
     try:
