@@ -7,6 +7,8 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
+from kaggle_source import DATASET_REF, choose_file, download_csv, file_size_bytes, list_dataset_files
+
 
 ALIASES = {
     "project": ["project.key", "project", "project_key", "projectkey"],
@@ -259,15 +261,74 @@ def _dependencies(frame: pd.DataFrame, links: pd.DataFrame | None) -> None:
 def render_program_intelligence() -> None:
     st.title("DeliverAI | Program Intelligence")
     st.write("A Jira-based decision-support workspace for delivery predictability, scope movement, and cross-project dependencies.")
-    with st.expander("Upload Jira data", expanded=True):
-        st.write("Upload issues_dttime_50k.csv to begin. This 50,000-issue sample is the primary issues input. Changelog and issue links enable the additional intelligence modules. Files are processed in this session.")
-        issues_file = st.file_uploader("issues_dttime_50k.csv (required)", type=["csv"], key="pi_issues")
-        col1, col2 = st.columns(2)
-        with col1:
-            change_file = st.file_uploader("changelog.csv (optional)", type=["csv"], key="pi_changes")
-        with col2:
-            links_file = st.file_uploader("issuelinks.csv (optional)", type=["csv"], key="pi_links")
-    raw = _read(issues_file)
+    source_mode = st.radio("Data source", ["Kaggle dataset", "Upload from computer"], horizontal=True, key="pi_source_mode")
+    issues_file = change_file = links_file = None
+    kaggle_raw = None
+    if source_mode == "Kaggle dataset":
+        with st.expander("Connect to Kaggle", expanded=not bool(st.session_state.get("kaggle_file_listing"))):
+            st.write(f"Dataset: [{DATASET_REF}](https://www.kaggle.com/datasets/{DATASET_REF})")
+            st.caption("Enter your Kaggle API credentials. They are used only for this Streamlit session and are not stored in GitHub.")
+            try:
+                secret_user = st.secrets.get("KAGGLE_USERNAME", "")
+                secret_key = st.secrets.get("KAGGLE_KEY", "")
+            except Exception:
+                secret_user, secret_key = "", ""
+            kaggle_user = st.text_input("Kaggle username", value=secret_user, key="pi_kaggle_user")
+            kaggle_key = st.text_input("Kaggle API key", value=secret_key, type="password", key="pi_kaggle_key")
+            if st.button("Connect and inspect dataset", type="primary", key="pi_kaggle_connect"):
+                if not kaggle_user or not kaggle_key:
+                    st.error("Enter your Kaggle username and API key, or configure KAGGLE_USERNAME and KAGGLE_KEY in Streamlit Secrets.")
+                else:
+                    try:
+                        st.session_state["kaggle_file_listing"] = list_dataset_files(kaggle_user, kaggle_key)
+                        st.success(f"Connected. Found {len(st.session_state['kaggle_file_listing'])} dataset files.")
+                    except Exception as exc:
+                        st.error(f"Could not access the Kaggle dataset: {exc}")
+        files = st.session_state.get("kaggle_file_listing", [])
+        if files:
+            names = [str(item.get("name") or item.get("fileName") or "") for item in files]
+            names = [name for name in names if name]
+            default_issue = choose_file(files, ("issues_dttime_50k.csv", "issues_50k.csv", "issues_sample_50k.csv", "issues.csv"))
+            default_change = choose_file(files, ("changelog.csv",))
+            default_links = choose_file(files, ("issuelinks.csv",))
+            issue_choice = st.selectbox("Issues file (required)", names, index=names.index(default_issue) if default_issue in names else 0, key="pi_kaggle_issue_file")
+            optional_names = ["— Skip —"] + names
+            change_choice = st.selectbox("Changelog file (optional)", optional_names, index=optional_names.index(default_change) if default_change in optional_names else 0, key="pi_kaggle_change_file")
+            links_choice = st.selectbox("Issue links file (optional)", optional_names, index=optional_names.index(default_links) if default_links in optional_names else 0, key="pi_kaggle_links_file")
+            issue_size = file_size_bytes(files, issue_choice)
+            if issue_size:
+                st.caption(f"Selected issues file size: {issue_size / (1024**2):,.1f} MB")
+            allow_large = True
+            if issue_size > 500 * 1024 * 1024:
+                allow_large = st.checkbox("I understand this issues file exceeds 500 MB and may exceed Streamlit memory limits.", key="pi_allow_large_kaggle")
+                st.warning("For this dashboard, prefer the 50k issues sample if it is available. A multi-gigabyte full issues file may not fit in Streamlit Cloud memory.")
+            if st.button("Load selected Kaggle files", type="primary", disabled=not allow_large, key="pi_kaggle_load"):
+                if not kaggle_user or not kaggle_key:
+                    st.error("Kaggle credentials are required to download files.")
+                else:
+                    try:
+                        with st.spinner("Downloading and reading selected Kaggle files..."):
+                            st.session_state["kaggle_loaded_issues"] = download_csv(kaggle_user, kaggle_key, issue_choice)
+                            st.session_state["kaggle_loaded_changes"] = download_csv(kaggle_user, kaggle_key, change_choice) if change_choice != "— Skip —" else None
+                            st.session_state["kaggle_loaded_links"] = download_csv(kaggle_user, kaggle_key, links_choice) if links_choice != "— Skip —" else None
+                            st.session_state["kaggle_loaded_file_names"] = [issue_choice, change_choice, links_choice]
+                        st.success("Kaggle data loaded into this session.")
+                    except Exception as exc:
+                        st.error(f"Kaggle download failed: {exc}")
+            if st.session_state.get("kaggle_loaded_issues") is not None:
+                loaded_names = st.session_state.get("kaggle_loaded_file_names", [])
+                st.caption("Loaded: " + ", ".join(name for name in loaded_names if name and name != "— Skip —"))
+            kaggle_raw = st.session_state.get("kaggle_loaded_issues")
+    else:
+        with st.expander("Upload Jira data", expanded=True):
+            st.write("Upload the 50,000-issue sample to begin. Changelog and issue links are optional. Files are processed in this session.")
+            issues_file = st.file_uploader("Issues CSV (required)", type=["csv"], key="pi_issues")
+            col1, col2 = st.columns(2)
+            with col1:
+                change_file = st.file_uploader("changelog.csv (optional)", type=["csv"], key="pi_changes")
+            with col2:
+                links_file = st.file_uploader("issuelinks.csv (optional)", type=["csv"], key="pi_links")
+    raw = kaggle_raw if kaggle_raw is not None else _read(issues_file)
     if raw is None:
         st.info("Start by uploading issues_dttime_50k.csv. The dashboard will infer common Apache Jira column names and automatically skip Orange metadata rows when present.")
         with st.expander("Expected data"):
@@ -292,8 +353,12 @@ def render_program_intelligence() -> None:
         })
     selected, _ = _project_filter(frame)
     _kpis(selected)
-    change = _read(change_file)
-    links = _read(links_file)
+    if source_mode == "Kaggle dataset":
+        change = st.session_state.get("kaggle_loaded_changes")
+        links = st.session_state.get("kaggle_loaded_links")
+    else:
+        change = _read(change_file)
+        links = _read(links_file)
     tabs = st.tabs(["Program Health", "Delivery Forecast", "Scope Volatility", "Dependency Risk"])
     with tabs[0]:
         st.subheader("4. Consolidated Program Health")
