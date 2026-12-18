@@ -61,11 +61,9 @@ download from the Kaggle dataset
 1. Create a Kaggle API token from your Kaggle account settings.
 2. In Streamlit Community Cloud, open the app's **Settings → Secrets** and add:
    ```toml
-   KAGGLE_USERNAME = "your-kaggle-username"
-   KAGGLE_KEY = "your-kaggle-api-key"
+   KAGGLE_API_TOKEN = "your-kaggle-api-token"
    ```
-3. Alternatively, enter the username and API key in the app's Kaggle connection
-   form. Session-entered credentials are not saved by DeliverAI.
+3. Alternatively, paste the API token in the app's Kaggle connection form. Session-entered credentials are not saved by DeliverAI.
 4. Choose the issues CSV and optional `changelog.csv` and `issuelinks.csv`,
    then select **Load selected Kaggle files**.
 
