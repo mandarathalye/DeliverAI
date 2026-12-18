@@ -1,6 +1,6 @@
-# Apache Jira Resolution-Time Estimator
+# DeliverAI — Jira Delivery Intelligence
 
-A Streamlit capstone demo that estimates whether an Apache Jira issue will take
+A Streamlit capstone workspace with portfolio-level program intelligence and an issue-level estimator. The existing model estimates whether an Apache Jira issue will take
 up to 5 days, 6–30 days, or more than 30 days to resolve. The model uses the
 issue summary, description, project key, issue type, and priority.
 
@@ -51,7 +51,7 @@ guarantee of future or cross-project performance.
 The evaluation split is chronological. The final app model is refit on all
 eligible rows after that evaluation.
 
-## 3. Run locally
+## 3. Program Intelligence dashboard\n\nThe app now includes a **Program Intelligence** workspace alongside the original **Issue Duration Estimator**. Upload `issues.csv` to start; `changelog.csv` and `issuelinks.csv` are optional inputs for the additional modules. The Project selector filters the selected portfolio across the dashboard.\n\nThe dashboard currently provides:\n\n- **Program Health:** open work, aging, resolution rate, and transparent heuristic attention flags.\n- **Delivery Forecast:** issue creation trends, open-work aging buckets, and project-level historical summaries. This is descriptive rather than a committed completion-date forecast.\n- **Scope Volatility:** change-history event rates and field-change signals by project. The bands are relative to the selected portfolio.\n- **Dependency Risk:** cross-project linked issues with open endpoints, where Jira issue identifiers can be matched. A link is treated as a risk signal, not proof of a blocking dependency.\n\nCSV files are processed in the Streamlit session and are not committed to this repository. Column names are inferred from common Apache Jira exports. If your export uses numeric issue IDs, include the `id` field in `issues.csv` so changelog and issue-link rows can be joined.\n\n**Important:** These are first-release descriptive analytics and heuristic flags, not validated predictive models. No delivery forecast accuracy or dependency-risk model performance is claimed. Validate the column mappings and results against the full dataset before using them for operational decisions.\n\n## 4. Run locally
 
 ```powershell
 streamlit run app.py
@@ -60,7 +60,7 @@ streamlit run app.py
 Enter a summary, description, project key, issue type, and priority. The app
 shows the predicted duration band and each band's estimated probability.
 
-## 4. Deploy to Streamlit Community Cloud
+## 5. Deploy to Streamlit Community Cloud
 
 1. Train the model locally as above.
 2. Put this app folder in a GitHub repository. Include `app.py`,
